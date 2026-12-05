@@ -92,6 +92,7 @@ export default function LibraryPanel() {
     tagFilterId,
     onSetTagFilter,
     collections,
+    generatedCollections,
     onDeleteTracks,
   } = useDisc();
 
@@ -114,7 +115,9 @@ export default function LibraryPanel() {
 
   const isSystemFolder = activeFolderId === "all" || activeFolderId === "favorites";
   const activeCustomFolder = customFolders.find((f) => f.id === activeFolderId);
-  const activeCollection = collections.find((c) => c.id === activeFolderId);
+  const activeCollection =
+    collections.find((c) => c.id === activeFolderId) ||
+    generatedCollections.find((c) => c.id === activeFolderId);
   const linkedFolders = useMemo(
     () => customFolders.filter((f) => f.folderPath),
     [customFolders]

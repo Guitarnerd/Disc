@@ -3,6 +3,7 @@ import { useDisc } from "../context/DiscContext.jsx";
 import { computeWaveform, getCachedWaveform } from "../audio/waveform.js";
 import { downsamplePeaks } from "../audio/downsamplePeaks.js";
 import { getSectionDragPath, prepareSectionDrag } from "../audio/sectionDrag.js";
+import { inOutAsSection } from "../audio/inOutStorage.js";
 import { useElementWidth } from "../hooks/useElementWidth.js";
 import { formatSize, formatDuration, stripExtension } from "../utils/format.js";
 import TrackContextMenu from "./TrackContextMenu.jsx";
@@ -36,6 +37,7 @@ function TrackRow({
     seekTo,
     playTrackSection,
     trackSections,
+    trackInOut,
     getCurrentTime,
     onSelectTrack,
     onDeleteTrack,
@@ -50,6 +52,8 @@ function TrackRow({
 
   const isActive = currentTrackId === track.id;
   const isVideo = track.fileType === "video";
+  const inOut = isVideo ? null : trackInOut[track.id] || null;
+  const inOutSection = inOutAsSection(inOut);
   const [waveformData, setWaveformData] = useState(() =>
     isVideo ? null : getCachedWaveform(track.id)
   );
@@ -127,12 +131,13 @@ function TrackRow({
   // clips for the entire library up front.
   useEffect(() => {
     if (isMissing || isVideo || !waveformData) return;
-    (trackSections[track.id] || []).forEach((section) =>
+    [...(trackSections[track.id] || []), ...(inOutSection ? [inOutSection] : [])].forEach((section) =>
       prepareSectionDrag(track, section).catch((err) =>
         console.error("Couldn't prepare section for drag:", err)
       )
     );
-  }, [waveformData, trackSections, track, isMissing, isVideo]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waveformData, trackSections, track, isMissing, isVideo, inOutSection?.id]);
 
   // While this row's track is the one actually playing (not just loaded/
   // paused), drive the progress overlay directly via rAF (not React
@@ -208,7 +213,7 @@ function TrackRow({
   // synchronously from that event, and trimming+encoding isn't instant.
   function handleWaveformMouseEnter() {
     if (isMissing || isVideo) return;
-    (trackSections[track.id] || []).forEach((section) =>
+    [...(trackSections[track.id] || []), ...(inOutSection ? [inOutSection] : [])].forEach((section) =>
       prepareSectionDrag(track, section).catch((err) =>
         console.error("Couldn't prepare section for drag:", err)
       )
@@ -234,7 +239,11 @@ function TrackRow({
     const section = (trackSections[track.id] || []).find(
       (s) => fraction >= s.startFraction && fraction <= s.endFraction
     );
-    const sectionPath = section ? getSectionDragPath(track, section) : null;
+    // Outside any marked section, a track with In/Out points drags just its
+    // trimmed range (falling back to the whole file only if that clip
+    // somehow isn't rendered yet).
+    const clip = section || inOutSection;
+    const sectionPath = clip ? getSectionDragPath(track, clip) : null;
     window.disc?.startDrag(sectionPath || track.filePath);
   }
 
@@ -341,6 +350,21 @@ function TrackRow({
               }}
             />
           ))}
+        {inOutSection && inOutSection.startFraction > 0 && (
+          <div className="track-row__trim-out" style={{ left: 0, width: `${inOutSection.startFraction * 100}%` }} />
+        )}
+        {inOutSection && inOutSection.endFraction < 1 && (
+          <div
+            className="track-row__trim-out"
+            style={{ left: `${inOutSection.endFraction * 100}%`, right: 0 }}
+          />
+        )}
+        {inOut?.inFraction != null && (
+          <div className="track-row__trim-marker track-row__trim-marker--in" style={{ left: `${inOut.inFraction * 100}%` }} />
+        )}
+        {inOut?.outFraction != null && (
+          <div className="track-row__trim-marker track-row__trim-marker--out" style={{ left: `${inOut.outFraction * 100}%` }} />
+        )}
         <div className="track-row__progress" ref={progressRef} />
       </div>
 

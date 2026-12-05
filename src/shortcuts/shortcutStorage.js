@@ -8,6 +8,9 @@ export const DEFAULT_SHORTCUTS = {
   next: "n",
   prev: "p",
   shuffle: "s",
+  markIn: "i",
+  markOut: "o",
+  clearInOut: "x",
   showShortcuts: "?",
 };
 
@@ -21,6 +24,9 @@ export const SHORTCUT_LABELS = {
   next: "Next track",
   prev: "Previous track",
   shuffle: "Toggle shuffle",
+  markIn: "Set In point (playing track)",
+  markOut: "Set Out point (playing track)",
+  clearInOut: "Clear In/Out (playing track)",
   showShortcuts: "Show shortcuts list",
 };
 

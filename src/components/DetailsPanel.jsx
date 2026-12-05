@@ -3,6 +3,7 @@ import { useDisc } from "../context/DiscContext.jsx";
 import { computeWaveform, getCachedWaveform } from "../audio/waveform.js";
 import { downsamplePeaks } from "../audio/downsamplePeaks.js";
 import { getSectionDragPath, prepareSectionDrag } from "../audio/sectionDrag.js";
+import { inOutAsSection } from "../audio/inOutStorage.js";
 import { useElementWidth } from "../hooks/useElementWidth.js";
 import { formatSize, formatDuration, stripExtension } from "../utils/format.js";
 import TagAssignMenu from "./TagAssignMenu.jsx";
@@ -91,6 +92,9 @@ export default function DetailsPanel() {
     trackSections,
     onAddTrackSection,
     onDeleteTrackSection,
+    trackInOut,
+    onSetTrackInOut,
+    onClearTrackInOut,
     getCurrentTime,
     tags,
     trackTags,
@@ -160,6 +164,17 @@ export default function DetailsPanel() {
 
   const isFavorite = favoriteIds.includes(track.id);
   const isActive = currentTrackId === track.id;
+  const inOut = isVideo ? null : trackInOut[track.id] || null;
+  const inOutSection = inOutAsSection(inOut);
+  const trackDur = waveformData?.duration || 0;
+
+  // In/Out are set at the playhead, so they need this track to be the one
+  // loaded in the player (playing or paused).
+  function setInOutHere(which) {
+    if (!isActive || !trackDur) return;
+    const fraction = Math.min(1, Math.max(0, getCurrentTime() / trackDur));
+    onSetTrackInOut(track.id, which === "in" ? { inFraction: fraction } : { outFraction: fraction });
+  }
   const assignedTagIds = trackTags[track.id] || [];
   const assignedTags = tags.filter((t) => assignedTagIds.includes(t.id));
   const availableTags = tags.filter((t) => !assignedTagIds.includes(t.id));
@@ -282,6 +297,18 @@ export default function DetailsPanel() {
               )}`}
             />
           ))}
+        {inOutSection && inOutSection.startFraction > 0 && (
+          <div className="details-panel__trim-out" style={{ left: 0, width: `${inOutSection.startFraction * 100}%` }} />
+        )}
+        {inOutSection && inOutSection.endFraction < 1 && (
+          <div className="details-panel__trim-out" style={{ left: `${inOutSection.endFraction * 100}%`, right: 0 }} />
+        )}
+        {inOut?.inFraction != null && (
+          <div className="details-panel__section-pending-marker" style={{ left: `${inOut.inFraction * 100}%` }} title="In point" />
+        )}
+        {inOut?.outFraction != null && (
+          <div className="details-panel__section-pending-marker" style={{ left: `${inOut.outFraction * 100}%` }} title="Out point" />
+        )}
         {!isVideo && pendingIn != null && (
           <div
             className="details-panel__section-pending-marker"
@@ -390,6 +417,45 @@ export default function DetailsPanel() {
       {!isVideo && (
         <div className="details-panel__section">
           <div className="details-panel__section-title">
+            In / Out
+            {inOutSection && (
+              <span className="details-panel__manual-tag">
+                {formatDuration(inOutSection.startFraction * trackDur)} → {formatDuration(inOutSection.endFraction * trackDur)}
+              </span>
+            )}
+          </div>
+          <div className="details-panel__section-actions">
+            <button
+              className="details-panel__section-btn"
+              disabled={!isActive}
+              title={isActive ? "Set the In point at the playhead (key: I)" : "Play this track first, then set In at the playhead"}
+              onClick={() => setInOutHere("in")}
+            >
+              Set In
+            </button>
+            <button
+              className="details-panel__section-btn"
+              disabled={!isActive}
+              title={isActive ? "Set the Out point at the playhead (key: O)" : "Play this track first, then set Out at the playhead"}
+              onClick={() => setInOutHere("out")}
+            >
+              Set Out
+            </button>
+            <button
+              className="details-panel__section-btn"
+              disabled={!inOutSection}
+              title="Clear this track's In and Out (key: X)"
+              onClick={() => onClearTrackInOut(track.id)}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isVideo && (
+        <div className="details-panel__section">
+          <div className="details-panel__section-title">
             Sections
             {pendingIn != null && (
               <span className="details-panel__manual-tag">in point set</span>
@@ -397,14 +463,14 @@ export default function DetailsPanel() {
           </div>
           <div className="details-panel__section-actions">
             <button className="details-panel__section-btn" onClick={handleMarkIn}>
-              Mark In
+              Section Start
             </button>
             <button
               className="details-panel__section-btn"
               disabled={pendingIn == null}
               onClick={handleMarkOut}
             >
-              Mark Out
+              Section End
             </button>
           </div>
           {(trackSections[track.id] || []).length > 0 && (

@@ -402,3 +402,12 @@
   background: var(--bg-hover);
   color: var(--danger);
 }
+
+/* In/Out trim: dim what's outside the range. */
+.details-panel__trim-out {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--bg-app) 72%, transparent);
+  pointer-events: none;
+}

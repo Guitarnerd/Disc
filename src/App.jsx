@@ -38,8 +38,16 @@ import {
 import { loadTags, saveTags, loadTrackTags, saveTrackTags } from "./tags/tagStorage.js";
 import { loadTrackNotes, saveTrackNotes } from "./notes/noteStorage.js";
 import { loadTrackSections, saveTrackSections } from "./audio/sectionStorage.js";
-import { deleteSectionDrag } from "./audio/sectionDrag.js";
+import { deleteSectionDrag, prepareSectionDrag } from "./audio/sectionDrag.js";
+import { loadTrackInOut, saveTrackInOut, inOutAsSection } from "./audio/inOutStorage.js";
 import { loadCollections, saveCollections } from "./collections/collectionStorage.js";
+import {
+  loadTrackMetadata,
+  saveTrackMetadata,
+  tracksNeedingScan,
+  runSmartScan,
+  generateCollections,
+} from "./collections/smartCollections.js";
 import { toMediaUrl } from "./utils/paths.js";
 import { loadShortcuts, saveShortcuts, DEFAULT_SHORTCUTS } from "./shortcuts/shortcutStorage.js";
 import { preloadLibrary, getPreloadCandidates } from "./audio/preload.js";
@@ -195,6 +203,9 @@ export default function App() {
   // than absolute seconds so a section stays correct regardless of
   // whether the track's metadata happens to be loaded at read time.
   const [trackSections, setTrackSections] = useState(loadTrackSections);
+  const [trackInOut, setTrackInOut] = useState(loadTrackInOut);
+  const trackInOutRef = useRef(trackInOut);
+  trackInOutRef.current = trackInOut;
   const [healthFilter, setHealthFilter] = useState(null); // null | 'untagged' | 'missing' | 'duplicates'
   const [tagFilterId, setTagFilterId] = useState(null); // null | a tag id — "show only tracks with this tag"
 
@@ -218,6 +229,13 @@ export default function App() {
   }, [preloadConcurrency]);
 
   const [collections, setCollections] = useState(loadCollections);
+  // Smart Scan: embedded-tag cache, and progress of a running scan
+  // ({ done, total } while running, null otherwise).
+  const [trackMetadata, setTrackMetadata] = useState(loadTrackMetadata);
+  const trackMetadataRef = useRef(trackMetadata);
+  trackMetadataRef.current = trackMetadata;
+  const [smartScanProgress, setSmartScanProgress] = useState(null);
+  const smartScanRunningRef = useRef(false);
   const [shortcuts, setShortcuts] = useState(loadShortcuts);
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;
@@ -681,6 +699,49 @@ export default function App() {
   }, [trackSections]);
 
   useEffect(() => {
+    saveTrackInOut(trackInOut);
+  }, [trackInOut]);
+
+  // Out point: playback crossing it counts as the track ending (pause, then
+  // whatever the queue does next, same as the real 'ended'). Only a forward
+  // crossing triggers, so clicking past the Out to listen there still works.
+  // A short interval rather than rAF, which stops while the window is
+  // hidden; timeupdate alone (~4 Hz) would overshoot audibly.
+  useEffect(() => {
+    if (!isPlaying || !currentTrackId) return;
+    const outFraction = trackInOut[currentTrackId]?.outFraction;
+    if (outFraction == null) return;
+    const audio = audioRef.current;
+    let last = audio.currentTime;
+    const timer = setInterval(() => {
+      const d = audio.duration;
+      if (!Number.isFinite(d) || d <= 0) return;
+      const outTime = outFraction * d;
+      const t = audio.currentTime;
+      if (t >= outTime && last < outTime) {
+        clearInterval(timer);
+        audio.pause();
+        playNextRef.current();
+        return;
+      }
+      last = t;
+    }, 20);
+    return () => clearInterval(timer);
+  }, [isPlaying, currentTrackId, trackInOut]);
+
+  // Dragging a track (or a section/trim clip) out to another app — e.g.
+  // onto a DaVinci Resolve or Premiere timeline — pauses the preview, so
+  // it isn't still playing over the editor once the clip lands there.
+  // preload.cjs fires this from startDrag, the one path every drag-out uses.
+  useEffect(() => {
+    function handleDragOut() {
+      audioRef.current?.pause();
+    }
+    window.addEventListener("disc:drag-out", handleDragOut);
+    return () => window.removeEventListener("disc:drag-out", handleDragOut);
+  }, []);
+
+  useEffect(() => {
     saveCollections(collections);
   }, [collections]);
 
@@ -904,6 +965,45 @@ export default function App() {
     // actually dragged (never rendered to disk) simply has nothing to clean up.
     deleteSectionDrag(trackId, sectionId);
   }, []);
+
+  // --- In/Out points (one trim range per track; see inOutStorage.js) ---
+  // Setting an In past the current Out (or an Out before the In) drops the
+  // other end rather than leaving an inverted range. A changed range's old
+  // trimmed clip is deleted from .disc-sections and the new one is
+  // rendered right away, so it's ready by the time the track is dragged.
+  const handleSetTrackInOut = useCallback((trackId, patch) => {
+    const old = trackInOutRef.current[trackId] || {};
+    const next = { inFraction: old.inFraction ?? null, outFraction: old.outFraction ?? null, ...patch };
+    if (next.inFraction != null && next.outFraction != null && next.inFraction >= next.outFraction) {
+      if ("inFraction" in patch) next.outFraction = null;
+      else next.inFraction = null;
+    }
+    const oldSection = inOutAsSection(old);
+    const newSection = inOutAsSection(next);
+    if (oldSection && oldSection.id !== newSection?.id) deleteSectionDrag(trackId, oldSection.id);
+    const updated = { ...trackInOutRef.current };
+    if (newSection) updated[trackId] = next;
+    else delete updated[trackId];
+    trackInOutRef.current = updated; // so a second key press in the same tick sees this one
+    setTrackInOut(updated);
+    const track = allTracksRef.current.find((t) => t.id === trackId);
+    if (track && newSection && track.fileType !== "video") {
+      prepareSectionDrag(track, newSection).catch((err) => console.error("Couldn't prepare In/Out clip:", err));
+    }
+  }, []);
+
+  const handleClearTrackInOut = useCallback((trackId) => {
+    handleSetTrackInOut(trackId, { inFraction: null, outFraction: null });
+  }, [handleSetTrackInOut]);
+
+  // Keyboard I / O: mark the playing track's In or Out at the playhead.
+  const markInOutAtPlayhead = useCallback((which) => {
+    const track = currentTrackRef.current;
+    const audio = audioRef.current;
+    if (!track || track.fileType === "video" || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const fraction = Math.min(1, Math.max(0, audio.currentTime / audio.duration));
+    handleSetTrackInOut(track.id, which === "in" ? { inFraction: fraction } : { outFraction: fraction });
+  }, [handleSetTrackInOut]);
 
   // --- Collections (virtual groupings, independent of any real folder) --
   const handleCreateCollection = useCallback((name) => {
@@ -1340,6 +1440,8 @@ export default function App() {
   // already loaded) and starts playback, optionally seeking first.
   const loadAndPlay = useCallback(async (track, seekFraction = 0) => {
     if (!window.disc) return;
+    // "From the start" means from the track's In point, when it has one.
+    if (seekFraction === 0) seekFraction = trackInOutRef.current[track.id]?.inFraction ?? 0;
     const audio = audioRef.current;
     const isNewTrack = currentTrackRef.current?.id !== track.id;
 
@@ -1419,9 +1521,11 @@ export default function App() {
       const audio = audioRef.current;
       const isSameTrack = currentTrackRef.current?.id === track.id;
       if (isSameTrack && forceFromStart) {
-        // Shift+Click: restart from the very beginning regardless of
-        // wherever playback currently sits, or whether it's paused.
-        audio.currentTime = 0;
+        // Shift+Click: restart from the very beginning (the In point, if
+        // the track has one) regardless of wherever playback currently
+        // sits, or whether it's paused.
+        const inFraction = trackInOutRef.current[track.id]?.inFraction ?? 0;
+        audio.currentTime = Number.isFinite(audio.duration) ? inFraction * audio.duration : 0;
         audio.play().catch(() => {});
         return;
       }
@@ -1652,6 +1756,15 @@ export default function App() {
         handlePlayPrev();
       } else if (matchesKey(e, s.shuffle)) {
         handleToggleShuffle();
+      } else if (matchesKey(e, s.markIn)) {
+        e.preventDefault();
+        markInOutAtPlayhead("in");
+      } else if (matchesKey(e, s.markOut)) {
+        e.preventDefault();
+        markInOutAtPlayhead("out");
+      } else if (matchesKey(e, s.clearInOut)) {
+        e.preventDefault();
+        if (currentTrackRef.current) handleClearTrackInOut(currentTrackRef.current.id);
       } else if (matchesKey(e, s.showShortcuts)) {
         e.preventDefault();
         setShortcutsModalOpen(true);
@@ -1660,7 +1773,7 @@ export default function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [togglePlayPause, seekRelative, handlePlayNext, handlePlayPrev, handleToggleShuffle, volume]);
+  }, [togglePlayPause, seekRelative, handlePlayNext, handlePlayPrev, handleToggleShuffle, volume, markInOutAtPlayhead, handleClearTrackInOut]);
 
   const handleSelectTrack = useCallback((track) => {
     setSelectedTrackId(track.id);
@@ -2085,6 +2198,48 @@ export default function App() {
   playNextRef.current = handlePlayNext;
   allTracksRef.current = allTracks;
 
+  // --- Smart Scan + generated collections (src/collections/smartCollections.js)
+  // A manual scan reads every track's tags; after that, tracks that show up
+  // later (or whose files change) are scanned automatically in the
+  // background, a couple of seconds after the library settles.
+  const handleSmartScan = useCallback(async ({ rescanAll = false } = {}) => {
+    if (smartScanRunningRef.current || !window.disc?.readMetadata) return;
+    const pending = rescanAll
+      ? allTracksRef.current.filter((t) => t.fileType !== "video")
+      : tracksNeedingScan(allTracksRef.current, trackMetadataRef.current);
+    if (pending.length === 0) return;
+    smartScanRunningRef.current = true;
+    setSmartScanProgress({ done: 0, total: pending.length });
+    try {
+      await runSmartScan(pending, {
+        onBatch: (entries) => setTrackMetadata((prev) => ({ ...prev, ...entries })),
+        onProgress: (done, total) => setSmartScanProgress({ done, total }),
+      });
+    } catch (err) {
+      console.error("Disc: Smart Scan failed", err);
+    } finally {
+      smartScanRunningRef.current = false;
+      setSmartScanProgress(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => saveTrackMetadata(trackMetadata), 500);
+    return () => clearTimeout(timer);
+  }, [trackMetadata]);
+
+  const hasScannedBefore = Object.keys(trackMetadata).length > 0;
+  useEffect(() => {
+    if (!hasScannedBefore) return;
+    const timer = setTimeout(() => handleSmartScan(), 2000);
+    return () => clearTimeout(timer);
+  }, [allTracks, hasScannedBefore, handleSmartScan]);
+
+  const generatedCollections = useMemo(
+    () => (hasScannedBefore ? generateCollections(allTracks, trackMetadata) : []),
+    [allTracks, trackMetadata, hasScannedBefore]
+  );
+
   const handleTogglePin = useCallback(async () => {
     if (!window.disc) return;
     const next = await window.disc.toggleAlwaysOnTop(!pinned);
@@ -2143,6 +2298,9 @@ export default function App() {
       trackSections,
       onAddTrackSection: handleAddTrackSection,
       onDeleteTrackSection: handleDeleteTrackSection,
+      trackInOut,
+      onSetTrackInOut: handleSetTrackInOut,
+      onClearTrackInOut: handleClearTrackInOut,
       healthFilter,
       onSetHealthFilter: handleSetHealthFilter,
       tagFilterId,
@@ -2160,6 +2318,10 @@ export default function App() {
       onSetCollectionColor: handleSetCollectionColor,
       onAddTracksToCollection: handleAddTracksToCollection,
       onRemoveTrackFromCollection: handleRemoveTrackFromCollection,
+      generatedCollections,
+      smartScanProgress,
+      hasScannedBefore,
+      onSmartScan: handleSmartScan,
       deviceIdentity,
       onSetDeviceName: handleSetDeviceName,
       studioSyncEnabled,
@@ -2252,6 +2414,9 @@ export default function App() {
       trackSections,
       handleAddTrackSection,
       handleDeleteTrackSection,
+      trackInOut,
+      handleSetTrackInOut,
+      handleClearTrackInOut,
       healthFilter,
       handleSetHealthFilter,
       tagFilterId,
@@ -2269,6 +2434,10 @@ export default function App() {
       handleSetCollectionColor,
       handleAddTracksToCollection,
       handleRemoveTrackFromCollection,
+      generatedCollections,
+      smartScanProgress,
+      hasScannedBefore,
+      handleSmartScan,
       deviceIdentity,
       handleSetDeviceName,
       studioSyncEnabled,

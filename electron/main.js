@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { createRequire } from "node:module";
 import AdmZip from "adm-zip";
+import { parseFile as parseAudioMetadata } from "music-metadata";
 
 // mouse-state is a Windows-only native addon (CommonJS, so it needs
 // createRequire from this ESM file) — see native/mouse-state/mouse_state.cc
@@ -1771,6 +1772,60 @@ async function scanForMp3s(rootDir) {
   await walk(rootDir);
   return results;
 }
+
+// Smart Scan: reads the tags embedded in each file (ID3, RIFF INFO,
+// Vorbis comments) so the renderer can build generated collections
+// (src/collections/smartCollections.js). Only the fields those use are
+// returned. Libraries like Epidemic Sound's put mood and energy in custom
+// TXXX frames and mood words in the grouping frame (TIT1), so those are
+// read from the native tags as well as the common ones. One bad file
+// yields null for that entry rather than failing the batch.
+function splitTagValues(values) {
+  return values
+    .flatMap((v) => String(v).split(/[\u0000;,/|]+/))
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+ipcMain.handle("disc:read-metadata", async (_event, filePaths) => {
+  if (!Array.isArray(filePaths)) return [];
+  const results = [];
+  for (const filePath of filePaths) {
+    try {
+      const meta = await parseAudioMetadata(filePath, { duration: false, skipCovers: true });
+      const c = meta.common;
+      const native = Object.values(meta.native).flat();
+      const nativeValues = (id, description) =>
+        native
+          .filter((t) => t.id === id && (!description || t.value?.description?.toLowerCase() === description))
+          .map((t) => (description ? t.value?.text : t.value))
+          .filter((v) => v != null && typeof v !== "object");
+      const energy = [...nativeValues("TXXX", "energy"), ...nativeValues("TIT3")].find((v) =>
+        /^(low|medium|high)$/i.test(String(v).trim())
+      );
+      const bpm = Number(c.bpm ?? nativeValues("TXXX", "bpm")[0]);
+      const year = Number(c.year ?? nativeValues("TXXX", "year")[0]);
+      results.push({
+        title: c.title || null,
+        artist: c.artist || null,
+        album: c.album || null,
+        genres: splitTagValues([...(c.genre || []), ...nativeValues("TCON")]),
+        moods: splitTagValues([
+          ...(c.mood ? [c.mood] : []),
+          ...nativeValues("TXXX", "mood"),
+          ...(c.grouping ? [c.grouping] : []),
+        ]),
+        energy: energy ? String(energy).trim() : null,
+        bpm: Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : null,
+        year: Number.isFinite(year) && year > 1900 ? year : null,
+        duration: Number.isFinite(meta.format.duration) ? meta.format.duration : null,
+      });
+    } catch {
+      results.push(null);
+    }
+  }
+  return results;
+});
 
 ipcMain.handle("disc:scan-folder", async (_event, folderPath) => {
   if (!folderPath) return [];

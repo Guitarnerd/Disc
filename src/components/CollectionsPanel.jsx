@@ -16,7 +16,20 @@ export default function CollectionsPanel() {
     onRenameCollection,
     onDeleteCollection,
     onSetCollectionColor,
+    generatedCollections,
+    smartScanProgress,
+    hasScannedBefore,
+    onSmartScan,
   } = useDisc();
+  const [generatedOpen, setGeneratedOpen] = useState(
+    () => localStorage.getItem("disc.generatedCollectionsOpen") !== "false"
+  );
+  function toggleGeneratedOpen() {
+    setGeneratedOpen((open) => {
+      localStorage.setItem("disc.generatedCollectionsOpen", String(!open));
+      return !open;
+    });
+  }
 
   const [editingCollectionId, setEditingCollectionId] = useState(null);
   const [deleteCollectionTarget, setDeleteCollectionTarget] = useState(null);
@@ -114,6 +127,61 @@ export default function CollectionsPanel() {
               several) and "+ Add to Collection".
             </div>
           )}
+
+          {/* Generated collections: built from Smart Scan's tag data (see
+              src/collections/smartCollections.js). Always below the user's
+              own collections, read-only, grouped by what they're based on. */}
+          <div className="collections-panel__generated-heading">
+            <button
+              className="collections-panel__generated-toggle"
+              onClick={toggleGeneratedOpen}
+              title={generatedOpen ? "Hide generated collections" : "Show generated collections"}
+            >
+              <span className={"collections-panel__chevron" + (generatedOpen ? " collections-panel__chevron--open" : "")}>▸</span>
+              Generated
+            </button>
+            <button
+              className="collections-panel__scan"
+              disabled={Boolean(smartScanProgress)}
+              onClick={(e) => onSmartScan({ rescanAll: e.shiftKey })}
+              title="Read every track's tags (genre, mood, energy, BPM, year, artist) and build collections from them · Shift-click to re-read everything"
+            >
+              {smartScanProgress
+                ? `Scanning ${smartScanProgress.done}/${smartScanProgress.total}`
+                : hasScannedBefore
+                ? "Rescan"
+                : "Smart Scan"}
+            </button>
+          </div>
+          {generatedOpen && !hasScannedBefore && !smartScanProgress && (
+            <div className="collections-panel__empty">
+              Smart Scan reads the tags inside your tracks and groups them
+              into collections by mood, genre, tempo, length, franchise and
+              more.
+            </div>
+          )}
+          {generatedOpen &&
+            generatedCollections.map((c, i) => (
+              <div key={c.id}>
+                {(i === 0 || generatedCollections[i - 1].category !== c.category) && (
+                  <div className="collections-panel__category">{c.category}</div>
+                )}
+                <div className="collections-panel__row">
+                  <span className="collections-panel__generated-dot" />
+                  <button
+                    className={
+                      "collections-panel__item" +
+                      (activeFolderId === c.id ? " collections-panel__item--active" : "")
+                    }
+                    onClick={() => setActiveFolderId(c.id)}
+                    title={`Generated from track tags · ${c.trackIds.length} tracks`}
+                  >
+                    <span className="collections-panel__item-name">{c.name}</span>
+                  </button>
+                  <span className="collections-panel__count">{c.trackIds.length}</span>
+                </div>
+              </div>
+            ))}
         </div>
       </div>
 

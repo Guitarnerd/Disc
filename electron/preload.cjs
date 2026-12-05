@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("disc", {
   chooseMusicFolder: () => ipcRenderer.invoke("disc:choose-music-folder"),
   chooseMp3Files: () => ipcRenderer.invoke("disc:choose-mp3-files"),
   scanFolder: (folderPath) => ipcRenderer.invoke("disc:scan-folder", folderPath),
+  readMetadata: (filePaths) => ipcRenderer.invoke("disc:read-metadata", filePaths),
   readAudioFile: (filePath) => ipcRenderer.invoke("disc:read-audio-file", filePath),
   copyFilesIntoFolder: (folderPath, sourcePaths) =>
     ipcRenderer.invoke("disc:copy-files-into-folder", { folderPath, sourcePaths }),
@@ -27,7 +28,14 @@ contextBridge.exposeInMainWorld("disc", {
   watchFolder: (key, folderPath) =>
     ipcRenderer.invoke("disc:watch-folder", { key, folderPath }),
   unwatchFolder: (key) => ipcRenderer.invoke("disc:unwatch-folder", key),
-  startDrag: (filePath) => ipcRenderer.send("disc:start-drag", filePath),
+  // Every drag out to another app (Premiere, Resolve, Explorer) goes
+  // through here, so this is also where the page hears about it: App
+  // pauses playback on "disc:drag-out" so the preview stops once the clip
+  // is on its way into the editor.
+  startDrag: (filePath) => {
+    window.dispatchEvent(new Event("disc:drag-out"));
+    ipcRenderer.send("disc:start-drag", filePath);
+  },
   // Electron deprecated the old `File.path` property (from ~v32 onward it's
   // unreliable/empty) in favor of this — needed for reading the real path
   // of a file the user drags in from Explorer.

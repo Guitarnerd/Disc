@@ -263,3 +263,22 @@
 .track-row__favorite--active {
   color: var(--favorite);
 }
+
+/* In/Out trim: dim what's outside the range, mark each end. */
+.track-row__trim-out {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--bg-app) 72%, transparent);
+  pointer-events: none;
+}
+
+.track-row__trim-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+}
