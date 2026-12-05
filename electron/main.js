@@ -38,9 +38,10 @@ if (process.env.DISC_USER_DATA) {
   app.setPath("userData", process.env.DISC_USER_DATA);
 }
 
-// Where Disc's own releases are published — used by the update check
+// Where Disc's own releases are published (Ted's fork; the original
+// project is no longer maintained) — used by the update check
 // below. Public repo, so the GitHub API needs no auth for this.
-const UPDATE_REPO = "Contraption8or/Disc";
+const UPDATE_REPO = "Guitarnerd/Disc"; // Ted's fork is the maintained version now
 
 // Simple numeric X.Y.Z comparison — this project's tags are always plain
 // semver (v1.2.3), never pre-release suffixes, so a real semver library
